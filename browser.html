@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>In-App Browser</title>
+<style>
+  :root {
+    --bg: #ffffff;
+    --chrome: #f3f4f6;
+    --border: #d8dade;
+    --text: #16181d;
+    --muted: #6b7280;
+    --accent: #2563eb;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #101216;
+      --chrome: #191c22;
+      --border: #2c313a;
+      --text: #e8eaee;
+      --muted: #9aa1ad;
+      --accent: #60a5fa;
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    display: flex;
+    flex-direction: column;
+    background: var(--bg);
+    color: var(--text);
+    font: 14px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  }
+
+  .toolbar {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 8px;
+    background: var(--chrome);
+    border-bottom: 1px solid var(--border);
+  }
+  .btn {
+    flex: none;
+    width: 32px;
+    height: 32px;
+    display: grid;
+    place-items: center;
+    border: 1px solid transparent;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--text);
+    font-size: 15px;
+    cursor: pointer;
+  }
+  .btn:hover:not(:disabled) { background: var(--border); }
+  .btn:disabled { opacity: .35; cursor: default; }
+
+  form.address { flex: 1; display: flex; min-width: 0; }
+  #url {
+    flex: 1;
+    min-width: 0;
+    height: 32px;
+    padding: 0 12px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--bg);
+    color: var(--text);
+    font: inherit;
+  }
+  #url:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+
+  .stage { flex: 1; position: relative; min-height: 0; }
+  iframe { width: 100%; height: 100%; border: 0; background: var(--bg); }
+
+  .notice {
+    position: absolute;
+    inset: 0;
+    display: none;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    padding: 24px;
+    text-align: center;
+    background: var(--bg);
+    color: var(--muted);
+  }
+  .notice.show { display: flex; }
+  .notice strong { color: var(--text); font-size: 16px; }
+  .notice a { color: var(--accent); }
+
+  #bar {
+    position: absolute;
+    top: 0;
+    left: 0;
+    height: 2px;
+    width: 0;
+    background: var(--accent);
+    transition: width .25s ease, opacity .25s ease;
+  }
+</style>
+</head>
+<body>
+  <div class="toolbar">
+    <button class="btn" id="back" title="Back" disabled>&#8249;</button>
+    <button class="btn" id="forward" title="Forward" disabled>&#8250;</button>
+    <button class="btn" id="reload" title="Reload">&#8635;</button>
+    <form class="address" id="form" autocomplete="off">
+      <input id="url" type="text" placeholder="Search or enter address" spellcheck="false">
+    </form>
+    <button class="btn" id="external" title="Open in new tab">&#8599;</button>
+  </div>
+
+  <div class="stage">
+    <div id="bar"></div>
+    <iframe id="frame" title="Browser viewport"
+            referrerpolicy="no-referrer"
+            sandbox="allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox"></iframe>
+    <div class="notice" id="notice">
+      <strong>This site can't be shown here</strong>
+      <p>Many sites block being embedded in a frame. Open it in a new tab instead.</p>
+      <a id="noticeLink" href="#" target="_blank" rel="noopener noreferrer">Open in a new tab</a>
+    </div>
+  </div>
+
+<script>
+(function () {
+  var frame = document.getElementById('frame');
+  var input = document.getElementById('url');
+  var notice = document.getElementById('notice');
+  var noticeLink = document.getElementById('noticeLink');
+  var bar = document.getElementById('bar');
+  var backBtn = document.getElementById('back');
+  var fwdBtn = document.getElementById('forward');
+
+  // The iframe is cross-origin, so its own history is opaque to us.
+  // Keep our own stack so back/forward stay accurate.
+  var stack = [];
+  var index = -1;
+  var loadTimer = null;
+
+  function normalize(value) {
+    var raw = value.trim();
+    if (!raw) return '';
+    if (/^[a-z][a-z0-9+.-]*:/i.test(raw)) return raw;
+    // Looks like a hostname or path -> treat as URL, otherwise search.
+    if (/^[^\s/]+\.[^\s/]{2,}(\/|$|\?|#)/.test(raw) || raw.indexOf('localhost') === 0) {
+      return 'https://' + raw;
+    }
+    return 'https://duckduckgo.com/?q=' + encodeURIComponent(raw);
+  }
+
+  function setProgress(state) {
+    if (state === 'start') {
+      bar.style.opacity = '1';
+      bar.style.width = '70%';
+    } else {
+      bar.style.width = '100%';
+      bar.style.opacity = '0';
+      setTimeout(function () { bar.style.width = '0'; }, 250);
+    }
+  }
+
+  function syncNav() {
+    backBtn.disabled = index <= 0;
+    fwdBtn.disabled = index >= stack.length - 1;
+  }
+
+  function render(url) {
+    notice.classList.remove('show');
+    noticeLink.href = url;
+    input.value = url;
+    setProgress('start');
+    clearTimeout(loadTimer);
+    // If the frame never fires load, the site almost certainly refused to embed.
+    loadTimer = setTimeout(function () {
+      setProgress('done');
+      notice.classList.add('show');
+    }, 6000);
+    frame.src = url;
+    syncNav();
+  }
+
+  function navigate(url) {
+    if (!url) return;
+    stack = stack.slice(0, index + 1);
+    stack.push(url);
+    index = stack.length - 1;
+    render(url);
+  }
+
+  frame.addEventListener('load', function () {
+    clearTimeout(loadTimer);
+    setProgress('done');
+    // A blocked embed often loads an empty document rather than erroring.
+    var blank = false;
+    try {
+      blank = frame.contentDocument !== null &&
+              frame.contentDocument.body &&
+              frame.contentDocument.body.childElementCount === 0;
+    } catch (e) {
+      blank = false; // cross-origin means it really loaded
+    }
+    notice.classList.toggle('show', blank && frame.src !== 'about:blank');
+  });
+
+  document.getElementById('form').addEventListener('submit', function (e) {
+    e.preventDefault();
+    navigate(normalize(input.value));
+    input.blur();
+  });
+
+  backBtn.addEventListener('click', function () {
+    if (index > 0) { index--; render(stack[index]); }
+  });
+
+  fwdBtn.addEventListener('click', function () {
+    if (index < stack.length - 1) { index++; render(stack[index]); }
+  });
+
+  document.getElementById('reload').addEventListener('click', function () {
+    if (index >= 0) render(stack[index]);
+  });
+
+  document.getElementById('external').addEventListener('click', function () {
+    if (index >= 0) window.open(stack[index], '_blank', 'noopener');
+  });
+
+  input.focus();
+})();
+</script>
+</body>
+</html>
